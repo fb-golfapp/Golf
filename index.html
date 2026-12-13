@@ -143,6 +143,7 @@ const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
 const fDate=s=>{if(!s)return '';const [y,m,d]=s.split('-').map(Number);return new Date(y,m-1,d).toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit',year:'2-digit'})};
 const sum=a=>a.reduce((s,x)=>s+(x||0),0);
+const lo=n=>n+(n===1?' Loch':' Löcher');
 
 /* ---------- Geo ---------- */
 const rad=x=>x*Math.PI/180;
@@ -155,7 +156,7 @@ const LK='golfScore.v1';
 let S={profile:{hi:null,allow:1,map:true,wake:true},courses:[],rounds:[],cur:null};
 try{const d=JSON.parse(localStorage.getItem(LK)||'null');if(d&&typeof d==='object')S={...S,...d,profile:{...S.profile,...(d.profile||{})}}}catch(e){}
 function save(){try{localStorage.setItem(LK,JSON.stringify(S))}catch(e){toast('Speichern fehlgeschlagen. Ist der Speicher voll?')}}
-const UI={tab:'play',edit:null,editMsg:'',view:null,sum:false,setup:{cid:null,tee:0,sel:null,date:null,allow:null},counts:null,tgt:null,geoBusy:false};
+const UI={tab:'play',edit:null,editMsg:'',view:null,sum:false,setup:{cid:null,tee:0,sel:null,date:null,allow:null},counts:null,tgt:null,geoBusy:false,search:{q:'',items:[],busy:false,err:''}};
 const CATALOG=[{id:'cat-gut-neuenhof',name:'Golfclub Gut Neuenhof, Fröndenberg',cat:1,
   note:'Werte aus öffentlichen Platzübersichten (Stand 2026). Bitte einmal mit der aktuellen Scorekarte im Club vergleichen und bei Abweichungen hier korrigieren.',
   holes:[[4,17],[3,11],[4,1],[5,9],[3,15],[4,7],[4,5],[3,13],[5,3],[4,2],[3,14],[4,16],[5,12],[4,8],[5,6],[4,10],[3,18],[4,4]].map(([par,si])=>({par,si})),
@@ -211,14 +212,25 @@ function calcIndex(){
 function drives(r){const d=[];(r.shots||[]).forEach((s,i)=>{if(s&&s.length>=2&&r.holes[i].par>=4)d.push(Math.round(dist(s[0],s[1])))});return d}
 
 /* ---------- OpenStreetMap-Platzdaten ---------- */
-async function overpass(q){const r=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'data='+encodeURIComponent(q)});if(!r.ok)throw new Error('Kartendienst antwortet nicht ('+r.status+')');return r.json()}
+const OVP=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://overpass.private.coffee/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+async function overpass(q){
+  let last='';
+  for(const u of OVP){
+    const ac=new AbortController(),t=setTimeout(()=>ac.abort(),25000);
+    try{const r=await fetch(u+'?data='+encodeURIComponent(q),{signal:ac.signal});
+      if(r.ok){const js=await r.json();if(js&&Array.isArray(js.elements))return js;last='leere Antwort'}
+      else last='Fehler '+r.status}
+    catch(e){last=e.name==='AbortError'?'Zeitüberschreitung':'keine Verbindung'}
+    finally{clearTimeout(t)}}
+  throw new Error('Kartendienst gerade nicht erreichbar ('+last+'). Versuch es später nochmal oder setz die Grüns selbst auf der Karte.')}
 function ptsOf(e){const g=e.geometry||(e.members||[]).filter(m=>m.role!=='inner'&&m.geometry).map(m=>m.geometry)[0];return g?g.filter(Boolean).map(p=>[r5(p.lat),r5(p.lon)]):[]}
-async function loadGeo(name,pos){
+async function loadGeo(name,pos,opt){
   let lat,lng,area=null;
-  if(pos){[lat,lng]=pos}
+  if(opt&&opt.lat!=null){lat=opt.lat;lng=opt.lng;area=opt.area||null}
+  else if(pos){[lat,lng]=pos}
   else{
-    const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&q='+encodeURIComponent(name));
-    if(!r.ok)throw new Error('Suche nicht erreichbar');
+    let r;try{r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=de&q='+encodeURIComponent(name))}catch(e){throw new Error('Platzsuche nicht erreichbar. Besteht eine Internetverbindung?')}
+    if(!r.ok)throw new Error('Platzsuche antwortet nicht (Fehler '+r.status+')');
     const js=await r.json();const hit=js.find(x=>x.type==='golf_course')||js[0];
     if(!hit)throw new Error('Platz „'+name+'“ nicht auf der Karte gefunden');
     lat=+hit.lat;lng=+hit.lon;
@@ -228,16 +240,78 @@ async function loadGeo(name,pos){
   if(!(js.elements||[]).some(e=>e.tags&&e.tags.golf==='hole'))js=await overpass(`[out:json][timeout:25];(way["golf"](around:1500,${lat},${lng});relation["golf"](around:1500,${lat},${lng}););out geom;`);
   const ref=[lat,lng],holes=[],greens=[],feats=[];
   (js.elements||[]).forEach(e=>{const t=e.tags&&e.tags.golf;if(!t)return;const p=ptsOf(e);if(p.length<2)return;
-    if(t==='hole'){const n=parseInt(e.tags.ref,10);if(n>=1&&n<=27)holes.push({n,line:p})}
+    if(t==='hole'){const n=parseInt(e.tags.ref,10);if(n>=1&&n<=27)holes.push({n,line:p,par:int(e.tags.par),si:int(e.tags.handicap||e.tags.hcp)})}
     else if(['green','bunker','water_hazard','lateral_water_hazard','fairway','tee'].includes(t)){if(t==='green')greens.push(p);feats.push({t:t.includes('water')?'water':t,p})}});
   const byN={};holes.forEach(h=>{const d=dist(ref,h.line[0]);if(!byN[h.n]||d<byN[h.n].d)byN[h.n]={...h,d}});
   const out={};Object.values(byN).forEach(h=>{const end=h.line[h.line.length-1];let best=null,bd=1e9;
     greens.forEach(g=>{const d=inPoly(end,g)?0:dist(end,centroid(g));if(d<bd){bd=d;best=g}});
-    const o={tee:h.line[0],line:h.line,green:end};if(best&&bd<60){o.green=centroid(best);o.poly=best}out[h.n]=o});
+    const o={tee:h.line[0],line:h.line,green:end,par:h.par,si:h.si};if(best&&bd<60){o.green=centroid(best);o.poly=best}out[h.n]=o});
   const pts=Object.values(out).flatMap(h=>h.line);
   const keep=pts.length?feats.filter(f=>{const c0=centroid(f.p);return pts.some(p=>dist(c0,p)<250)}):feats.filter(f=>dist(centroid(f.p),ref)<1200);
   if(!Object.keys(out).length&&!keep.length)throw new Error('In OpenStreetMap sind für diesen Platz keine Löcher eingetragen');
   return{holes:out,feats:keep,count:Object.keys(out).length,center:ref,ts:Date.now()}}
+
+/* ---------- Platzsuche ---------- */
+async function gcApi(path){
+  let r;try{r=await fetch('https://api.golfcourseapi.com'+path,{headers:{Authorization:'Key '+S.profile.gcKey}})}catch(e){throw new Error('GolfCourseAPI nicht erreichbar')}
+  if(r.status===401||r.status===403)throw new Error('GolfCourseAPI-Schlüssel ungültig');if(r.status===429)throw new Error('GolfCourseAPI: Tageslimit erreicht');
+  if(!r.ok)throw new Error('GolfCourseAPI antwortet nicht (Fehler '+r.status+')');return r.json()}
+async function searchOsm(q){
+  const qq=/golf/i.test(q)?q:q+' golf';
+  let r;try{r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=15&accept-language=de&q='+encodeURIComponent(qq))}catch(e){throw new Error('Platzsuche nicht erreichbar')}
+  if(!r.ok)throw new Error('Platzsuche antwortet nicht (Fehler '+r.status+')');
+  const js=await r.json();
+  return js.filter(x=>x.type==='golf_course').map(x=>({src:'osm',name:x.name||x.display_name.split(',')[0],sub:x.display_name.split(',').slice(1,4).join(',').trim(),lat:+x.lat,lng:+x.lon,area:(x.osm_type==='way'?2400000000:x.osm_type==='relation'?3600000000:0)+Number(x.osm_id)}))}
+async function nearOsm(pos){
+  const js=await overpass(`[out:json][timeout:25];(way["leisure"="golf_course"](around:30000,${pos[0]},${pos[1]});relation["leisure"="golf_course"](around:30000,${pos[0]},${pos[1]}););out tags center;`);
+  return (js.elements||[]).filter(e=>e.center&&e.tags&&e.tags.name).map(e=>({src:'osm',name:e.tags.name,lat:e.center.lat,lng:e.center.lon,area:(e.type==='way'?2400000000:3600000000)+e.id,d:dist(pos,[e.center.lat,e.center.lon])}))
+    .sort((a,b)=>a.d-b.d).slice(0,25).map(x=>({...x,sub:(x.d/1000).toFixed(1).replace('.',',')+' km entfernt'}))}
+async function searchApi(q){
+  const js=await gcApi('/v1/search?search_query='+encodeURIComponent(q));
+  return (js.courses||[]).slice(0,15).map(c=>{const l=c.location||{};const nm=c.club_name&&c.course_name&&c.club_name!==c.course_name?c.club_name+' – '+c.course_name:(c.club_name||c.course_name||'Platz');
+    return{src:'api',id:c.id,name:nm,sub:[l.city,l.country].filter(Boolean).join(', '),lat:l.latitude,lng:l.longitude}})}
+function getPos(){return new Promise((res,rej)=>{if(POS&&Date.now()-POS.t<60000)return res(POS.p);if(!navigator.geolocation)return rej(new Error('Kein GPS verfügbar'));
+  navigator.geolocation.getCurrentPosition(p=>res([p.coords.latitude,p.coords.longitude]),e=>rej(new Error(e.code===1?'Standort nicht erlaubt':'Standort nicht ermittelbar')),{enableHighAccuracy:false,timeout:15000,maximumAge:60000})})}
+function fromApi(c){
+  const want=S.profile.gender==='D'?'female':'male',tees=[];let holes=null;
+  [['male','Herren'],['female','Damen']].forEach(([k,lab])=>((c.tees&&c.tees[k])||[]).forEach(t=>{
+    const n=t.number_of_holes||(t.holes||[]).length||18;
+    if(t.holes&&t.holes.length>=9&&(!holes||(k===want&&!holes.w)))holes={w:k===want,h:t.holes.slice(0,t.holes.length>=18?18:9).map(h=>({par:int(h.par),si:int(h.handicap)}))};
+    const o={name:(t.tee_name||'Abschlag')+' ('+lab+')',g:k===want?0:1};
+    if(n<=9&&t.course_rating<50){o.cr9f=t.course_rating;o.s9f=t.slope_rating}else{o.cr=t.course_rating||null;o.slope=t.slope_rating||null}
+    if(t.front_course_rating&&n>9){o.cr9f=t.front_course_rating;o.s9f=t.front_slope_rating||null}
+    if(t.back_course_rating){o.cr9b=t.back_course_rating;o.s9b=t.back_slope_rating||null}
+    tees.push(o)}));
+  tees.sort((a,b)=>a.g-b.g);tees.forEach(t=>delete t.g);
+  const l=c.location||{},nm=c.club_name&&c.course_name&&c.club_name!==c.course_name?c.club_name+' – '+c.course_name:(c.club_name||c.course_name||'');
+  return{id:uid(),name:nm,holes:holes?holes.h:Array.from({length:18},()=>({par:4,si:null})),tees:tees.length?tees:[{name:'Gelb (Herren)',cr:null,slope:null}],loc:l.latitude!=null?[l.latitude,l.longitude]:null,_new:1}}
+async function doSearch(mode){
+  const st=UI.search;st.busy=true;st.err='';st.items=[];render();
+  try{
+    if(mode==='near'){const pos=await getPos();st.items=await nearOsm(pos);if(!st.items.length)st.err='Keine Golfplätze im Umkreis von 30 km gefunden.'}
+    else{const q=st.q.trim();if(q.length<3){st.err='Bitte mindestens 3 Buchstaben eingeben.';return}
+      const res=await Promise.allSettled([S.profile.gcKey?searchApi(q):Promise.resolve([]),searchOsm(q)]);
+      st.items=[...(res[0].value||[]),...(res[1].value||[])];
+      const errs=res.filter(x=>x.status==='rejected').map(x=>x.reason.message);
+      if(!st.items.length)st.err=errs.length?errs.join(' · '):'Nichts gefunden. Versuch den Ort oder einen Teil des Namens.';
+      else if(errs.length)st.err=errs.join(' · ')}}
+  catch(e){st.err=e.message||'Suche fehlgeschlagen'}
+  finally{st.busy=false;render()}}
+async function pickResult(it){
+  const st=UI.search;st.busy=true;st.err='';render();
+  try{
+    let c,msg;
+    if(it.src==='api'){const js=await gcApi('/v1/courses/'+encodeURIComponent(it.id));c=fromApi(js.course||js);msg='Aus GolfCourseAPI übernommen. Bitte Werte mit der Scorekarte vergleichen und speichern.'}
+    else{c={id:uid(),name:it.name,holes:Array.from({length:18},()=>({par:4,si:null})),tees:[{name:'Gelb (Herren)',cr:null,slope:null}],loc:[it.lat,it.lng],_new:1};
+      msg='Aus OpenStreetMap übernommen. Trag Par, Hcp, Course Rating und Slope von der Scorekarte ein und speichere.'}
+    let geo=null;try{if(c.loc||it.area)geo=await loadGeo(c.name,null,{lat:c.loc?c.loc[0]:it.lat,lng:c.loc?c.loc[1]:it.lng,area:it.src==='osm'?it.area:null})}catch(e){}
+    if(geo){c.geo=geo;
+      const ns=Object.keys(geo.holes).map(Number),N=ns.length,full=(N===18||N===9)&&ns.every(n=>n>=1&&n<=N);
+      if(it.src==='osm'&&full){c.holes=Array.from({length:N},(_,i)=>({par:geo.holes[i+1].par||4,si:geo.holes[i+1].si||null}))}
+      msg+=' Karte: '+lo(geo.count)+' mit Grün gefunden.'}
+    UI.edit=c;UI.editMsg=msg;st.items=[];st.q=''}
+  catch(e){st.err=e.message||'Platz konnte nicht geladen werden'}
+  finally{st.busy=false;render();scrollTo(0,0)}}
 
 /* ---------- Karte & GPS ---------- */
 let MAP=null,POS=null,watchId=null,gpsErr='',fitKey='',fitHadPts=false,WL=null;
@@ -343,7 +417,7 @@ function vSetup(){
   else{const ch=courseHcp(hi,rt,par,H.length),ph=Math.round(ch*st.allow);ok=true;
     pv=`<div class="pv"><div><b>${par}</b><span>Par</span></div><div><b>${esc(de1(rt.cr))}</b><span>Course Rating</span></div><div><b>${rt.slope}</b><span>Slope</span></div>
     <div><b>${esc(fHI(hi))}</b><span>HCP-Index</span></div><div><b>${esc(fCH(ch))}</b><span>Course Handicap</span></div><div class="hl"><b>${esc(fCH(ph))}</b><span>Playing Handicap</span></div></div>
-    <p class="small mute" style="margin:10px 0 0">${ph>=0?ph:'Plus '+(-ph)} Vorgabeschläge auf ${H.length} Löcher, verteilt nach Hcp-Reihenfolge.${rt.approx?' <b>Rating geschätzt</b>, trag die genauen 9-Loch-Werte beim Platz nach.':''} ${c.geo?`Karte: ${c.geo.count} Löcher mit Grün hinterlegt.`:'Grüns kannst du auf dem Platz aus OpenStreetMap laden oder selbst auf der Karte setzen.'}</p>`}
+    <p class="small mute" style="margin:10px 0 0">${ph>=0?ph:'Plus '+(-ph)} Vorgabeschläge auf ${H.length} Löcher, verteilt nach Hcp-Reihenfolge.${rt.approx?' <b>Rating geschätzt</b>, trag die genauen 9-Loch-Werte beim Platz nach.':''} ${c.geo?`Karte: ${lo(c.geo.count)} mit Grün hinterlegt.`:'Grüns kannst du auf dem Platz aus OpenStreetMap laden oder selbst auf der Karte setzen.'}</p>`}
   return `<div class="card stack3"><h2>Neue Runde</h2>
    <label>Platz<select data-ch="setc">${CS.map(x=>`<option value="${esc(x.id)}" ${x.id===c.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>
    <label>Abschlag<select data-ch="sett">${c.tees.map((x,i)=>`<option value="${i}" ${i===st.tee?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>
@@ -401,8 +475,15 @@ function vSummary(r,saved){
 /* ---------- Plätze ---------- */
 function vCourses(){
   if(UI.edit)return vEdit();
-  return `<div class="row" style="margin-bottom:14px"><button class="pri" data-act="newcourse">+ Platz anlegen</button></div>
-  <div class="list">${allC().map(c=>`<button class="card li" data-act="editcourse" data-id="${esc(c.id)}"><div class="t"><div>${esc(c.name)}</div><span>${nHoles(c)} Löcher · Par ${sum(c.holes.map(h=>h.par))} · ${c.tees.map(t=>esc(t.name)).join(', ')||'kein Abschlag'}${c.geo?' · Karte '+c.geo.count+' Löcher':''}</span></div><span class="mute">›</span></button>`).join('')}</div>
+  const st=UI.search;
+  return `<div class="card stack3" style="margin-bottom:14px"><h2>Platz suchen</h2>
+  <form id="sform" class="row" style="flex-wrap:nowrap"><input id="sq" type="search" enterkeyhint="search" autocomplete="off" placeholder="Name oder Ort, z. B. Gut Neuenhof" value="${esc(st.q)}"><button class="pri" type="submit" style="flex:0 0 auto" ${st.busy?'disabled':''}>Suchen</button></form>
+  <div class="row"><button data-act="near" ${st.busy?'disabled':''}>In meiner Nähe</button><button data-act="newcourse">Von Hand anlegen</button></div>
+  ${st.busy?'<p class="small mute" style="margin:0">Suche läuft …</p>':''}${st.err?`<div class="msg">${esc(st.err)}</div>`:''}
+  ${st.items.length?`<div class="list">${st.items.map((it,k)=>`<button class="card li" data-act="pick" data-k="${k}" style="padding:10px 12px"><div class="t"><div>${esc(it.name)}</div><span>${esc(it.sub||'')}${it.sub?' · ':''}${it.src==='api'?'mit Course Rating &amp; Slope':'OpenStreetMap'}</span></div><span class="mute">+</span></button>`).join('')}</div>`:''}
+  <p class="small mute" style="margin:0">${S.profile.gcKey?'Gesucht wird in GolfCourseAPI (mit Course Rating, Slope und Hcp) und in OpenStreetMap.':'Gesucht wird in OpenStreetMap: Name, Lage und Grüns. Mit einem kostenlosen GolfCourseAPI-Schlüssel (im Profil) kommen Course Rating, Slope und Hcp-Reihenfolge gleich mit.'}</p></div>
+  <h3 style="margin:0 0 10px">Meine Plätze</h3>
+  <div class="list">${allC().map(c=>`<button class="card li" data-act="editcourse" data-id="${esc(c.id)}"><div class="t"><div>${esc(c.name)}</div><span>${nHoles(c)} Löcher · Par ${sum(c.holes.map(h=>h.par))} · ${c.tees.map(t=>esc(t.name)).join(', ')||'kein Abschlag'}${c.geo?' · Karte '+lo(c.geo.count):''}</span></div><span class="mute">›</span></button>`).join('')}</div>
   <p class="small mute">Course Rating und Slope findest du auf der Scorekarte oder am Aushang im Clubhaus. Sie unterscheiden sich je Abschlag und für Damen und Herren.</p>`}
 function vEdit(){
   const c=UI.edit,n=nHoles(c),is18=n===18;
@@ -421,7 +502,7 @@ function vEdit(){
   <div><h3>Löcher</h3><p class="small mute" style="margin:2px 0 8px">Hcp = Handicap-Reihenfolge (Stroke Index) von der Scorekarte, 1 = schwerstes Loch.</p>
   <div class="holes">${is18?half(0,9)+half(9,18):half(0,5)+half(5,9)}</div></div>
   <div><h3>Abschläge</h3>${c.tees.map(tee).join('')}<button data-act="addtee" style="width:100%;margin-top:10px">+ Abschlag</button></div>
-  <div><h3>Karte &amp; GPS</h3><p class="small mute" style="margin:2px 0 8px">${c.geo?`${c.geo.count} Löcher mit Abschlag und Grün aus OpenStreetMap.`:'Noch keine Kartendaten. Ohne sie siehst du trotzdem Luftbild und deinen Standort und kannst Grüns selbst setzen.'}</p>
+  <div><h3>Karte &amp; GPS</h3><p class="small mute" style="margin:2px 0 8px">${c.geo?`${lo(c.geo.count)} mit Abschlag und Grün auf der Karte.`:'Noch keine Kartendaten. Ohne sie siehst du trotzdem Luftbild und deinen Standort und kannst Grüns selbst setzen.'}</p>
   <div class="row"><button data-act="geoname" ${UI.geoBusy?'disabled':''}>Per Name laden</button><button data-act="geohere" ${UI.geoBusy?'disabled':''}>Hier am Platz (GPS)</button></div>
   ${UI.geoBusy?'<p class="small mute">Lade Kartendaten …</p>':''}${c.geo?'<button class="lnk" data-act="geoclear">Kartendaten entfernen</button>':''}</div>
   <button class="pri" data-act="savecourse" style="width:100%;min-height:52px">Platz speichern</button>
@@ -452,7 +533,11 @@ function vProf(){
   const p=S.profile;
   return `<div class="card stack3"><h2>Mein Handicap</h2>
   <label>Handicap-Index (Plus-Handicap mit +, z. B. +1,2)<input inputmode="decimal" data-ch="phi" value="${p.hi==null?'':esc(fHI(p.hi))}" placeholder="18,4"></label>
-  <div><label>Standard-Handicap-Anteil</label>${seg('pa',[[1,'100 % privat'],[0.95,'95 % Turnier']],p.allow)}</div></div>
+  <div><label>Standard-Handicap-Anteil</label>${seg('pa',[[1,'100 % privat'],[0.95,'95 % Turnier']],p.allow)}</div>
+  <div><label>Bei der Platzsuche zuerst Abschläge für</label>${seg('pg',[['H','Herren'],['D','Damen']],p.gender||'H')}</div></div>
+  <div class="card stack3" style="margin-top:14px"><h3>Platzdatenbank (optional)</h3>
+  <p class="small" style="margin:0">Mit einem kostenlosen Schlüssel von GolfCourseAPI findet die Platzsuche auch Course Rating, Slope und Hcp-Reihenfolge. Konto anlegen auf <a href="https://golfcourseapi.com" target="_blank" rel="noopener">golfcourseapi.com</a>, Schlüssel kopieren und hier einfügen.</p>
+  <label>API-Schlüssel<input data-ch="gckey" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(p.gcKey||'')}" placeholder="Schlüssel einfügen"></label></div>
   <div class="card stack3" style="margin-top:14px"><h3>Während der Runde</h3>
   <div><label>Karte &amp; GPS</label>${seg('pmap',[['1','An'],['0','Aus']],p.map!==false?'1':'0')}</div>
   <div><label>Display anlassen</label>${seg('pwake',[['1','An'],['0','Aus']],p.wake!==false?'1':'0')}</div>
@@ -504,6 +589,9 @@ async function geoLoad(target,usePos){
   catch(e){toast(e.message||'Kartendaten konnten nicht geladen werden');return null}
   finally{UI.geoBusy=false}}
 const A={
+  near:()=>doSearch('near'),
+  pick:b=>{const it=UI.search.items[+b.dataset.k];if(it)pickResult(it)},
+  pg:b=>{S.profile.gender=b.dataset.v;save();render()},
   tab:b=>{UI.tab=b.dataset.t;if(UI.tab!=='hist')UI.view=null;render();scrollTo(0,0)},
   setsel:b=>{UI.setup.sel=b.dataset.v;render()},
   start:()=>{const st=UI.setup,c=allC().find(x=>x.id===st.cid),t=c.tees[st.tee],rt=rating(c,t,st.sel),H=holesFor(c,st.sel),par=sum(H.map(h=>h.par)),hi=S.profile.hi;
@@ -526,10 +614,11 @@ const A={
   clrtgt:()=>{UI.tgt=null;drawTgt();updateDist()},
   setgreen:()=>setGeoPoint('green'),
   settee:()=>setGeoPoint('tee'),
-  geoplay:async()=>{const {c}=curHole();if(!c)return;const fresh=POS&&Date.now()-POS.t<60000;
-    const geo=await geoLoad(c,!!fresh);if(geo){const o=ensureOwn(c);o.geo=geo;putItem('courses',o);fitKey='';toast(geo.count+' Löcher mit Grün geladen')}render()},
-  geoname:async()=>{harvest();const c=UI.edit;if(!c.name){toast('Gib zuerst den Namen des Platzes ein');return}const geo=await geoLoad(c,false);if(geo&&UI.edit){UI.edit.geo=geo;UI.editMsg=geo.count+' Löcher aus OpenStreetMap geladen. Zum Übernehmen speichern.'}render()},
-  geohere:async()=>{harvest();startGps();const geo=await geoLoad(UI.edit,true);if(geo&&UI.edit){UI.edit.geo=geo;UI.editMsg=geo.count+' Löcher aus OpenStreetMap geladen. Zum Übernehmen speichern.'}render()},
+  geoplay:async()=>{const {c}=curHole();if(!c)return;
+    let geo=await geoLoad(c,false);
+    if(!geo&&POS&&Date.now()-POS.t<60000)geo=await geoLoad(c,true);if(geo){const o=ensureOwn(c);o.geo=geo;putItem('courses',o);fitKey='';toast(lo(geo.count)+' mit Grün geladen')}render()},
+  geoname:async()=>{harvest();const c=UI.edit;if(!c.name){toast('Gib zuerst den Namen des Platzes ein');return}const geo=await geoLoad(c,false);if(geo&&UI.edit){UI.edit.geo=geo;UI.editMsg=lo(geo.count)+' aus OpenStreetMap geladen. Zum Übernehmen speichern.'}render()},
+  geohere:async()=>{harvest();startGps();const geo=await geoLoad(UI.edit,true);if(geo&&UI.edit){UI.edit.geo=geo;UI.editMsg=lo(geo.count)+' aus OpenStreetMap geladen. Zum Übernehmen speichern.'}render()},
   geoclear:()=>{harvest();delete UI.edit.geo;render()},
   finish:()=>{UI.sum=true;render();scrollTo(0,0)},
   back:()=>{UI.sum=false;render()},
@@ -578,6 +667,7 @@ async function importText(txt){
   if(d.profile&&S.profile.hi==null&&d.profile.hi!=null){S.profile.hi=d.profile.hi;save()}
   render();toast('Import abgeschlossen')}
 $('#impf').addEventListener('change',async e=>{const f=e.target.files[0];if(f)importText(await f.text())});
+document.addEventListener('submit',e=>{if(e.target.id==='sform'){e.preventDefault();const i=$('#sq');UI.search.q=i?i.value:'';if(i)i.blur();doSearch('q')}});
 const CH={
   setc:e=>{UI.setup.cid=e.value;UI.setup.tee=0;UI.setup.sel=null;render()},
   sett:e=>{UI.setup.tee=+e.value;render()},
@@ -585,7 +675,8 @@ const CH={
   seta:e=>{UI.setup.allow=+e.value;render()},
   sethi:e=>{const v=parseHI(e.value);if(v==null||v>54){toast('Bitte einen Index bis 54 eingeben');return}S.profile.hi=v;save();render()},
   phi:e=>{const v=parseHI(e.value);if(e.value.trim()&&(v==null||v>54)){toast('Bitte einen Index bis 54 eingeben');return}S.profile.hi=v;save();render()},
-  cnt:e=>{UI.counts=e.checked}
+  cnt:e=>{UI.counts=e.checked},
+  gckey:e=>{S.profile.gcKey=e.value.trim();save();toast(S.profile.gcKey?'Schlüssel gespeichert':'Schlüssel entfernt')}
 };
 document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b||b.disabled)return;const f=A[b.dataset.act];if(f)f(b)});
 document.addEventListener('change',e=>{const t=e.target.closest('[data-ch]');if(t&&CH[t.dataset.ch])CH[t.dataset.ch](t)});
