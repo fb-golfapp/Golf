@@ -82,6 +82,7 @@ main{max-width:640px;margin:0 auto;padding:16px 16px calc(96px + var(--safeB))}
 .tot div{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px 6px;text-align:center}
 .tot b{display:block;font-family:"Barlow Condensed",sans-serif;font-size:30px;line-height:1.05}.tot span{font-size:13px;color:var(--mute)}
 .navr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:10px}.navr button{min-height:56px;font-size:18px}
+.hsteps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.hsteps button{padding:4px;font-size:14px;line-height:1.15;min-height:52px}.hsteps button.on{background:var(--g);color:#fff;border-color:transparent}.hsteps button i{display:block;font-style:normal;font-size:13px;opacity:.8}
 .lnk{background:none;border:0;color:var(--mute);text-decoration:underline;font-weight:500;padding:0 8px}
 </style>
 <div id="mapwrap"><div id="map"></div><div id="dist"></div></div>
@@ -319,12 +320,12 @@ const LY={};
 function initMap(){
   if(MAP||!window.L)return;
   MAP=L.map('map',{zoomControl:false});
-  const sat=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:20,maxNativeZoom:19,attribution:'Luftbild © Esri, Maxar, Earthstar Geographics'});
-  const osm=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:20,maxNativeZoom:19,attribution:'© OpenStreetMap-Mitwirkende'});
+  const sat=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:20,maxNativeZoom:19,crossOrigin:true,attribution:'Luftbild © Esri, Maxar, Earthstar Geographics'});
+  const osm=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:20,maxNativeZoom:19,crossOrigin:true,attribution:'© OpenStreetMap-Mitwirkende'});
   sat.addTo(MAP);L.control.layers({'Luftbild':sat,'Karte':osm},null,{position:'bottomright'}).addTo(MAP);
   ['feat','hole','shots','tgt','me'].forEach(k=>LY[k]=L.layerGroup().addTo(MAP));
   MAP.setView([51.16,10.45],6);
-  MAP.on('click',e=>{UI.tgt=[r5(e.latlng.lat),r5(e.latlng.lng)];drawTgt();updateDist()})}
+  MAP.on('click',e=>{const pt=[r5(e.latlng.lat),r5(e.latlng.lng)];if(UI.hs){hsTap(pt);return}UI.tgt=pt;drawTgt();updateDist()})}
 function startGps(){
   if(watchId!=null||!navigator.geolocation)return;
   watchId=navigator.geolocation.watchPosition(p=>{POS={p:[p.coords.latitude,p.coords.longitude],a:Math.round(p.coords.accuracy),t:Date.now()};gpsErr='';drawMe();updateDist();if(MAP&&!fitHadPts&&mapShown())fitHole(true)},
@@ -333,11 +334,12 @@ function startGps(){
 function stopGps(){if(watchId!=null){navigator.geolocation.clearWatch(watchId);watchId=null}POS=null}
 async function wake(on){try{if(on&&'wakeLock' in navigator&&!WL&&document.visibilityState==='visible'){WL=await navigator.wakeLock.request('screen');WL.addEventListener('release',()=>{WL=null})}else if(!on&&WL){await WL.release();WL=null}}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&S.cur&&S.profile.wake!==false)wake(true)});
-const mapShown=()=>UI.tab==='play'&&S.cur&&!UI.sum&&S.profile.map!==false;
-function curHole(){const r=S.cur;if(!r)return{};const c=courseOf(r),h=r.holes[r.i];return{r,c,h,g:geoHole(c,h)}}
+const mapShown=()=>!!UI.hs||(UI.tab==='play'&&S.cur&&!UI.sum&&S.profile.map!==false);
+function curHole(){if(UI.hs){const c=allC().find(x=>x.id===UI.hs.cid);if(!c)return{};const i=UI.hs.i,h={n:i+1,g:i+1,par:c.holes[i].par};return{c,h,g:geoHole(c,h),hs:true}}
+  const r=S.cur;if(!r)return{};const c=courseOf(r),h=r.holes[r.i];return{r,c,h,g:geoHole(c,h)}}
 function fitHole(force){
   const {g}=curHole(),pts=[];
-  if(g){if(g.line)pts.push(...g.line);else{if(g.tee)pts.push(g.tee);if(g.green)pts.push(g.green)}}
+  if(g){if(g.line)pts.push(...g.line);else pts.push(...[g.tee,g.green,g.gf,g.gb].filter(Boolean))}
   if(POS&&(!pts.length||pts.some(p=>dist(p,POS.p)<700)))pts.push(POS.p);
   fitHadPts=pts.length>0;
   if(pts.length>=2)MAP.fitBounds(pts,{padding:[50,50],maxZoom:18});else if(pts.length===1)MAP.setView(pts[0],17)}
@@ -347,19 +349,20 @@ function updateMap(){
   if(!show)return;
   if(!window.L){$('#dist').innerHTML='<div class="dbox">Karte nicht geladen. Keine Internetverbindung? Die Scorekarte funktioniert trotzdem.</div>';return}
   initMap();MAP.invalidateSize();
-  const {r,c,h,g}=curHole();
-  const fk=(c&&c.id)+':'+(c&&c.geo?c.geo.ts:'')+':'+r.id+':'+r.i+':'+(g?String(g.green)+String(g.tee):'');
+  const {r,c,h,g,hs}=curHole();if(!c&&hs){UI.hs=null;return}
+  const fk=hs?'hs:'+c.id+':'+UI.hs.i:(c&&c.id)+':'+(c&&c.geo?c.geo.ts:'')+':'+r.id+':'+r.i+':'+(g?String(g.green)+String(g.tee):'');
   const ff=(c&&c.id)+':'+(c&&c.geo?c.geo.ts:'');
   if(LY.featFor!==ff){LY.featFor=ff;LY.feat.clearLayers();((c&&c.geo&&c.geo.feats)||[]).forEach(f=>{if(f.p.length>2)L.polygon(f.p,{...STY[f.t],interactive:false}).addTo(LY.feat)})}
   LY.hole.clearLayers();
-  if(g){if(g.line)L.polyline(g.line,{color:'#fff',weight:2,dashArray:'6 6',opacity:.85,interactive:false}).addTo(LY.hole);
+  if(g){const ln=g.line||(g.tee&&g.green?[g.tee,g.green]:null);if(ln)L.polyline(ln,{color:'#fff',weight:2,dashArray:'6 6',opacity:.85,interactive:false}).addTo(LY.hole);
+    [g.gf,g.gb].forEach(q=>{if(q)L.circleMarker(q,{radius:5,color:'#10231a',fillColor:'#fff',fillOpacity:1,weight:2,interactive:false}).addTo(LY.hole)});
     if(g.tee)L.circleMarker(g.tee,{radius:6,color:'#fff',fillColor:'#2a9d5c',fillOpacity:1,weight:2,interactive:false}).addTo(LY.hole);
     if(g.green)L.circleMarker(g.green,{radius:8,color:'#10231a',fillColor:'#f2c230',fillOpacity:1,weight:2,interactive:false}).addTo(LY.hole)}
   drawShots();drawMe();
-  if(fk!==fitKey){fitKey=fk;UI.tgt=null;fitHole()}
+  if(fk!==fitKey){fitKey=fk;UI.tgt=null;if(hs)fitHS();else fitHole()}
   drawTgt();updateDist()}
 function drawShots(){
-  if(!MAP)return;LY.shots.clearLayers();const r=S.cur;if(!r)return;const s=(r.shots&&r.shots[r.i])||[];
+  if(!MAP)return;LY.shots.clearLayers();const r=S.cur;if(!r||UI.hs)return;const s=(r.shots&&r.shots[r.i])||[];
   if(s.length>1)L.polyline(s.map(p=>[p[0],p[1]]),{color:'#fff',weight:2,opacity:.9,interactive:false}).addTo(LY.shots);
   s.forEach((p,k)=>L.circleMarker([p[0],p[1]],{radius:5,color:'#10231a',fillColor:'#fff',fillOpacity:1,weight:2,interactive:false}).bindTooltip(String(k+1),{permanent:true,direction:'right',className:'snum',offset:[6,0]}).addTo(LY.shots))}
 function drawMe(){
@@ -367,18 +370,19 @@ function drawMe(){
   L.circle(POS.p,{radius:POS.a,color:'#4aa3ff',weight:1,fillOpacity:.12,interactive:false}).addTo(LY.me);
   L.circleMarker(POS.p,{radius:8,color:'#fff',fillColor:'#1a7cff',fillOpacity:1,weight:3,interactive:false}).addTo(LY.me)}
 function drawTgt(){
-  if(!MAP)return;LY.tgt.clearLayers();if(!UI.tgt)return;const {g}=curHole();
+  if(!MAP)return;LY.tgt.clearLayers();if(!UI.tgt||UI.hs)return;const {g}=curHole();
   L.circleMarker(UI.tgt,{radius:9,color:'#f2c230',fill:false,weight:3,interactive:false}).addTo(LY.tgt);
   if(POS)L.polyline([POS.p,UI.tgt],{color:'#f2c230',weight:2,dashArray:'4 6',interactive:false}).addTo(LY.tgt);
   if(g&&g.green)L.polyline([UI.tgt,g.green],{color:'#f2c230',weight:2,dashArray:'4 6',opacity:.6,interactive:false}).addTo(LY.tgt)}
 function updateDist(){
   const el=$('#dist');if(!mapShown()){el.innerHTML='';return}
+  if(UI.hs){const {g}=curHole();el.innerHTML=(g&&g.tee&&g.green?`<div class="dbox">Abschlag bis Grün: <b>${Math.round(dist(g.tee,g.green))} m</b></div>`:'')+(UI.hsLoc?`<div class="dbox">${esc(UI.hsLoc)}</div>`:'');return}
   const {r,c,h,g}=curHole(),fresh=POS&&Date.now()-POS.t<30000,m=v=>Math.round(v);let html='';
   if(!fresh)html+=`<div class="dbox">${esc(gpsErr||'GPS sucht Signal …')}</div>`;
   if(g&&g.green){
     if(fresh){const dm=dist(POS.p,g.green);
       if(dm>1500)html+=`<div class="dbox">Grün Loch ${h.n}: ${(dm/1000).toFixed(1).replace('.',',')} km entfernt</div>`;
-      else{let f=null,b=null;if(g.poly&&g.poly.length>2){const ds=g.poly.map(p=>dist(POS.p,p));f=Math.min(...ds);b=Math.max(...ds)}
+      else{let f=g.gf?dist(POS.p,g.gf):null,b=g.gb?dist(POS.p,g.gb):null;if((f==null||b==null)&&g.poly&&g.poly.length>2){const ds=g.poly.map(p=>dist(POS.p,p));if(f==null)f=Math.min(...ds);if(b==null)b=Math.max(...ds)}
         html+=`<div class="dbox"><div class="gd">${f!=null?`<div><b>${m(f)}</b>vorne</div>`:''}<div class="m"><b>${m(dm)}</b>Mitte</div>${b!=null?`<div><b>${m(b)}</b>hinten</div>`:''}</div><div class="small" style="opacity:.75">Meter zum Grün · GPS ±${POS.a} m</div></div>`}}
   }else{
     html+=`<div class="dbox">Für Loch ${h.n} ist kein Grün hinterlegt. Tipp auf der Karte aufs Grün und wähle „Grün hier“.${!(c&&c.geo)?`<br><button class="pri" data-act="geoplay">Kartendaten aus OpenStreetMap laden</button>`:''}</div>`}
@@ -388,6 +392,60 @@ function updateDist(){
     html+=`<div class="dbox">Ziel: ${a!=null?`<b>${a} m</b> von dir`:''}${a!=null&&b!=null?' · ':''}${b!=null?`<b>${b} m</b> bis Grün`:''}${a==null&&b==null?'gesetzt':''}<br><button data-act="setgreen">Grün hier</button><button data-act="settee">Abschlag hier</button><button data-act="clrtgt">×</button></div>`}
   if(UI.geoBusy)html+=`<div class="dbox">Lade Kartendaten …</div>`;
   el.innerHTML=html}
+
+/* ---------- Löcher einrichten ---------- */
+const HS=[['tee','Abschlag'],['green','Grün Mitte'],['gf','Grün vorne'],['gb','Grün hinten']];
+function hsCourse(){return UI.hs&&allC().find(x=>x.id===UI.hs.cid)}
+function hsFirstStep(gh){return !gh||!gh.tee?'tee':!gh.green?'green':'tee'}
+function fitHS(){
+  const {c,g}=curHole(),pts=g?[g.tee,g.green,g.gf,g.gb].filter(Boolean):[];
+  if(pts.length>=2)return MAP.fitBounds(pts,{padding:[50,50],maxZoom:18});
+  if(pts.length===1)return MAP.setView(pts[0],17);
+  const prev=c.geo&&c.geo.holes&&c.geo.holes[UI.hs.i];
+  if(prev&&prev.green)return MAP.setView(prev.green,17);
+  const loc=c.loc||(c.geo&&c.geo.center);if(loc)return MAP.setView(loc,16);
+  if(POS)MAP.setView(POS.p,16);
+  locateCourse(c)}
+async function locateCourse(c){
+  UI.hsLoc='Suche den Platz auf der Karte …';updateDist();
+  try{const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q='+encodeURIComponent(c.name.replace(/\s*\(.*\)\s*/g,' ')));const js=await r.json();
+    const hit=js.find(x=>x.type==='golf_course')||js[0];if(!hit)throw 0;
+    const o=ensureOwn(c);o.loc=[r5(+hit.lat),r5(+hit.lon)];putItem('courses',o);UI.hsLoc='';
+    if(UI.hs&&UI.hs.cid===o.id&&MAP)MAP.setView(o.loc,16)}
+  catch(e){UI.hsLoc='Platz nicht automatisch gefunden. Schieb die Karte zum Platz und zoome hinein.'}
+  updateDist()}
+function hsTap(pt){
+  const c=hsCourse();if(!c)return;const o=ensureOwn(c),n=UI.hs.i+1,step=UI.hs.step;
+  o.geo=o.geo||{holes:{},feats:[],count:0,ts:0};const gh=o.geo.holes[n]=o.geo.holes[n]||{};
+  if(step==='green'){const poly=(o.geo.feats||[]).find(f=>f.t==='green'&&inPoly(pt,f.p));gh.green=pt;if(poly)gh.poly=poly.p;else delete gh.poly}
+  else gh[step]=pt;
+  if(step==='tee'||step==='green')delete gh.line;
+  UI.hs.step=step==='tee'?(gh.green?'tee':'green'):step==='green'?'gf':step==='gf'?'gb':'gb';
+  o.geo.count=Object.values(o.geo.holes).filter(x=>x.green).length;o.geo.ts=Date.now();putItem('courses',o);
+  if(navigator.vibrate)try{navigator.vibrate(15)}catch(e){}
+  render()}
+function hsStart(cid){
+  const c=allC().find(x=>x.id===cid);if(!c)return;
+  const gh=c.geo&&c.geo.holes&&c.geo.holes[1];
+  UI.tab='courses';UI.edit=null;UI.hsLoc='';UI.hs={cid,i:0,step:hsFirstStep(gh)};fitKey='';
+  if(S.profile.map!==false)startGps();render();scrollTo(0,0)}
+function vHSBand(){
+  const c=hsCourse(),i=UI.hs.i,h=c.holes[i],H=(c.geo&&c.geo.holes)||{};
+  return `<section class="hole"><div class="in"><div class="hn"><div><div class="small" style="opacity:.8">Loch</div><div class="num big">${i+1}</div></div>
+  <div class="meta">Par <b>${h.par||'–'}</b> · Hcp <b>${h.si||'–'}</b><div class="small" style="opacity:.85">Löcher einrichten</div></div><div class="tt small">${esc(c.name)}</div></div>
+  <div class="chips scroll" id="chips">${c.holes.map((x,j)=>{const g=H[j+1];return `<button data-act="hsgo" data-i="${j}" class="${j===i?'on':''}"><span>${j+1}</span><b>${g&&g.tee&&g.green?'✓':g&&(g.tee||g.green)?'½':'·'}</b></button>`}).join('')}</div></div></section>`}
+function vHS(){
+  const c=hsCourse(),i=UI.hs.i,n=c.holes.length,gh=(c.geo&&c.geo.holes&&c.geo.holes[i+1])||{},st=UI.hs.step;
+  const label=Object.fromEntries(HS);
+  const hint={tee:'Tippe auf der Karte auf den Abschlag (deine übliche Farbe).',green:'Tippe auf die Mitte des Grüns.',gf:'Optional: Tippe auf den vorderen Rand des Grüns.',gb:'Optional: Tippe auf den hinteren Rand des Grüns.'}[st];
+  const done=Object.values((c.geo&&c.geo.holes)||{}).filter(x=>x.tee&&x.green).length;
+  return `<div class="card stack3">
+  <div class="msg"><b>${esc(label[st])}:</b> ${hint} Ein falscher Punkt wird durch erneutes Tippen ersetzt.</div>
+  <div class="hsteps">${HS.map(([k,l])=>`<button data-act="hsstep" data-v="${k}" class="${k===st?'on':''}">${l}<i>${gh[k]?'✓ gesetzt':k==='gf'||k==='gb'?'optional':'fehlt'}</i></button>`).join('')}</div>
+  <button data-act="hsdel" ${gh[st]?'':'disabled'}>${esc(label[st])} löschen</button>
+  <div class="navr"><button data-act="hsprev" ${i===0?'disabled':''}>‹ Loch ${i}</button>${i<n-1?`<button class="pri" data-act="hsnext">Loch ${i+2} ›</button>`:`<button class="pri" data-act="hsdone">Fertig</button>`}</div>
+  <p class="small mute" style="margin:0">${done} von ${n} Löchern eingerichtet. Zoome ruhig nah heran: Jedes Luftbild, das du hier ansiehst, bleibt für die Runde offline auf dem iPhone.</p>
+  <button data-act="hsdone" style="width:100%">Einrichten beenden</button></div>`}
 
 /* ---------- UI-Helfer ---------- */
 let toastT;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('on'),2800)}
@@ -417,7 +475,7 @@ function vSetup(){
   else{const ch=courseHcp(hi,rt,par,H.length),ph=Math.round(ch*st.allow);ok=true;
     pv=`<div class="pv"><div><b>${par}</b><span>Par</span></div><div><b>${esc(de1(rt.cr))}</b><span>Course Rating</span></div><div><b>${rt.slope}</b><span>Slope</span></div>
     <div><b>${esc(fHI(hi))}</b><span>HCP-Index</span></div><div><b>${esc(fCH(ch))}</b><span>Course Handicap</span></div><div class="hl"><b>${esc(fCH(ph))}</b><span>Playing Handicap</span></div></div>
-    <p class="small mute" style="margin:10px 0 0">${ph>=0?ph:'Plus '+(-ph)} Vorgabeschläge auf ${H.length} Löcher, verteilt nach Hcp-Reihenfolge.${rt.approx?' <b>Rating geschätzt</b>, trag die genauen 9-Loch-Werte beim Platz nach.':''} ${c.geo?`Karte: ${lo(c.geo.count)} mit Grün hinterlegt.`:'Grüns kannst du auf dem Platz aus OpenStreetMap laden oder selbst auf der Karte setzen.'}</p>`}
+    <p class="small mute" style="margin:10px 0 0">${ph>=0?ph:'Plus '+(-ph)} Vorgabeschläge auf ${H.length} Löcher, verteilt nach Hcp-Reihenfolge.${rt.approx?' <b>Rating geschätzt</b>, trag die genauen 9-Loch-Werte beim Platz nach.':''} ${c.geo?`Karte: ${lo(c.geo.count)} mit Grün hinterlegt.`:'Für die Karte sind noch keine Löcher eingerichtet.'}</p>`}
   return `<div class="card stack3"><h2>Neue Runde</h2>
    <label>Platz<select data-ch="setc">${CS.map(x=>`<option value="${esc(x.id)}" ${x.id===c.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>
    <label>Abschlag<select data-ch="sett">${c.tees.map((x,i)=>`<option value="${i}" ${i===st.tee?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>
@@ -425,6 +483,7 @@ function vSetup(){
    <div class="grid2"><label>Datum<input type="date" data-ch="setd" value="${esc(st.date)}"></label>
    <label>Handicap-Anteil<select data-ch="seta"><option value="1" ${st.allow==1?'selected':''}>100 % (privat)</option><option value="0.95" ${st.allow==0.95?'selected':''}>95 % (Einzel-Turnier)</option></select></label></div>
    ${pv}
+   ${!c.geo||c.geo.count<nHoles(c)?`<button data-act="hsstart" data-id="${esc(c.id)}" style="width:100%">Löcher auf der Karte einrichten</button>`:''}
    <button class="pri" data-act="start" style="width:100%;min-height:56px;font-size:18px" ${ok?'':'disabled'}>Runde starten</button></div>`}
 function vHoleBand(){
   const r=S.cur,i=r.i,h=r.holes[i],sp=r.sPH[i];
@@ -504,6 +563,7 @@ function vEdit(){
   <div><h3>Abschläge</h3>${c.tees.map(tee).join('')}<button data-act="addtee" style="width:100%;margin-top:10px">+ Abschlag</button></div>
   <div><h3>Karte &amp; GPS</h3><p class="small mute" style="margin:2px 0 8px">${c.geo?`${lo(c.geo.count)} mit Abschlag und Grün auf der Karte.`:'Noch keine Kartendaten. Ohne sie siehst du trotzdem Luftbild und deinen Standort und kannst Grüns selbst setzen.'}</p>
   <div class="row"><button data-act="geoname" ${UI.geoBusy?'disabled':''}>Per Name laden</button><button data-act="geohere" ${UI.geoBusy?'disabled':''}>Hier am Platz (GPS)</button></div>
+  ${c._new?'':`<button class="pri" data-act="hsstart" data-id="${esc(c.id)}" style="width:100%;margin-top:10px">Löcher auf der Karte einrichten</button>`}
   ${UI.geoBusy?'<p class="small mute">Lade Kartendaten …</p>':''}${c.geo?'<button class="lnk" data-act="geoclear">Kartendaten entfernen</button>':''}</div>
   <button class="pri" data-act="savecourse" style="width:100%;min-height:52px">Platz speichern</button>
   <div class="row"><button data-act="canceledit">Abbrechen</button>${c._new||!S.courses.some(x=>x.id===c.id)?'':`<button class="warn" data-act="delcourse">Löschen</button>`}</div></div>`}
@@ -542,6 +602,9 @@ function vProf(){
   <div><label>Karte &amp; GPS</label>${seg('pmap',[['1','An'],['0','Aus']],p.map!==false?'1':'0')}</div>
   <div><label>Display anlassen</label>${seg('pwake',[['1','An'],['0','Aus']],p.wake!==false?'1':'0')}</div>
   <p class="small mute" style="margin:0">GPS und Display kosten Akku. Eine Runde braucht je nach iPhone etwa 15–30 %.</p></div>
+  <div class="card stack3" style="margin-top:14px"><h3>Offline-Karten</h3>
+  <p style="margin:0" id="tinfo">Wird geprüft …</p>
+  <button data-act="tclear">Offline-Luftbilder löschen</button></div>
   <div class="card stack3" style="margin-top:14px"><h3>Daten sichern</h3>
   <p style="margin:0">Alles liegt nur auf diesem iPhone. Sichere ab und zu, zum Beispiel in die Dateien-App.</p>
   <div class="row"><button data-act="dl">Als Datei sichern</button><button data-act="export">Kopieren</button></div>
@@ -562,10 +625,12 @@ function vProf(){
 /* ---------- Render ---------- */
 function render(){
   header();
-  const play=UI.tab==='play'&&S.cur&&!UI.sum;
-  document.body.classList.toggle('playing',!!play);
-  $('#playtop').innerHTML=play?vHoleBand():'';
-  $('#main').innerHTML=UI.tab==='play'?(S.cur?vPlay():vSetup()):UI.tab==='courses'?vCourses():UI.tab==='hist'?vHist():vProf();
+  if(UI.hs&&!hsCourse())UI.hs=null;
+  const play=UI.tab==='play'&&S.cur&&!UI.sum,hs=!!UI.hs;
+  document.body.classList.toggle('playing',!!(play||hs));
+  $('#playtop').innerHTML=play?vHoleBand():hs?vHSBand():'';
+  $('#main').innerHTML=hs?vHS():UI.tab==='play'?(S.cur?vPlay():vSetup()):UI.tab==='courses'?vCourses():UI.tab==='hist'?vHist():vProf();
+  if(UI.tab==='prof')tileInfo();
   const on=document.querySelector('#chips .on'),cw=$('#chips');if(on&&cw)cw.scrollLeft=on.offsetLeft-cw.clientWidth/2+on.offsetWidth/2;
   updateMap()}
 
@@ -590,9 +655,20 @@ async function geoLoad(target,usePos){
   finally{UI.geoBusy=false}}
 const A={
   near:()=>doSearch('near'),
+  hsstart:b=>{if(UI.edit){harvest();const saved=allC().find(x=>x.id===UI.edit.id);const strip=o=>JSON.stringify({n:o.name,h:o.holes,t:o.tees,g:o.geo||null});
+    if(!saved||UI.edit._new||strip(saved)!==strip(UI.edit)){toast('Bitte zuerst „Platz speichern“ tippen');return}}
+    hsStart(b.dataset.id)},
+  hsgo:b=>{const c=hsCourse(),i=+b.dataset.i;UI.hs.i=i;UI.hs.step=hsFirstStep(c.geo&&c.geo.holes&&c.geo.holes[i+1]);render()},
+  hsnext:()=>{const c=hsCourse();if(UI.hs.i<c.holes.length-1){UI.hs.i++;UI.hs.step=hsFirstStep(c.geo&&c.geo.holes&&c.geo.holes[UI.hs.i+1]);render();scrollTo(0,0)}},
+  hsprev:()=>{const c=hsCourse();if(UI.hs.i>0){UI.hs.i--;UI.hs.step=hsFirstStep(c.geo&&c.geo.holes&&c.geo.holes[UI.hs.i+1]);render();scrollTo(0,0)}},
+  hsstep:b=>{UI.hs.step=b.dataset.v;render()},
+  hsdel:()=>{const c=hsCourse(),o=ensureOwn(c),gh=o.geo&&o.geo.holes&&o.geo.holes[UI.hs.i+1];if(!gh)return;delete gh[UI.hs.step];if(UI.hs.step==='green')delete gh.poly;delete gh.line;
+    o.geo.count=Object.values(o.geo.holes).filter(x=>x.green).length;o.geo.ts=Date.now();putItem('courses',o);render()},
+  hsdone:()=>{const c=hsCourse(),k=c&&c.geo?Object.values(c.geo.holes).filter(x=>x.tee&&x.green).length:0;UI.hs=null;if(!S.cur)stopGps();render();scrollTo(0,0);toast(k+' von '+(c?c.holes.length:0)+' Löchern eingerichtet')},
+  tclear:async()=>{if(!await ask('Alle offline gespeicherten Luftbilder löschen? Deine Plätze und Runden bleiben erhalten.','Löschen'))return;try{await caches.delete('tiles-v1')}catch(e){}render();toast('Offline-Luftbilder gelöscht')},
   pick:b=>{const it=UI.search.items[+b.dataset.k];if(it)pickResult(it)},
   pg:b=>{S.profile.gender=b.dataset.v;save();render()},
-  tab:b=>{UI.tab=b.dataset.t;if(UI.tab!=='hist')UI.view=null;render();scrollTo(0,0)},
+  tab:b=>{if(UI.hs){UI.hs=null;if(!S.cur)stopGps()}UI.tab=b.dataset.t;if(UI.tab!=='hist')UI.view=null;render();scrollTo(0,0)},
   setsel:b=>{UI.setup.sel=b.dataset.v;render()},
   start:()=>{const st=UI.setup,c=allC().find(x=>x.id===st.cid),t=c.tees[st.tee],rt=rating(c,t,st.sel),H=holesFor(c,st.sel),par=sum(H.map(h=>h.par)),hi=S.profile.hi;
     const ch=courseHcp(hi,rt,par,H.length),ph=Math.round(ch*st.allow);
@@ -683,6 +759,12 @@ document.addEventListener('change',e=>{const t=e.target.closest('[data-ch]');if(
 
 if(S.cur){const c9=courseOf(S.cur);(S.cur.holes||[]).forEach(h=>{if(h.g==null)h.g=c9&&nHoles(c9)===9&&h.n>9?h.n-9:h.n});
   S.cur.shots=S.cur.shots||S.cur.holes.map(()=>[]);if(S.profile.map!==false)startGps();if(S.profile.wake!==false)wake(true)}
+async function tileInfo(){const el=$('#tinfo');if(!el)return;
+  if(!('caches' in window)||!navigator.serviceWorker||!navigator.serviceWorker.controller){el.textContent='Offline-Speicher ist aktiv, sobald die App über ihre Internetadresse geöffnet wurde (nach dem ersten Start einmal neu öffnen).';return}
+  try{const k=(await (await caches.open('tiles-v1')).keys()).length;let mb='';if(navigator.storage&&navigator.storage.estimate){const e=await navigator.storage.estimate();mb=' · belegt ca. '+Math.round((e.usage||0)/1048576)+' MB'}
+    el.textContent=k+' Luftbild-Kacheln auf dem iPhone gespeichert'+mb+'. Angesehene Kartenteile funktionieren auch ohne Netz.'}catch(e){el.textContent='Offline-Speicher nicht verfügbar.'}}
+if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost'))navigator.serviceWorker.register('sw.js').catch(()=>{});
+if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
 render();
 }
 </script>
